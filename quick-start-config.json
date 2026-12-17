@@ -43,6 +43,20 @@
       "timeout": 180000
     },
     {
+      "name": "models/9router-deepseek-r1",
+      "displayName": "DeepSeek R1 / Reasoner (via 9Router)",
+      "description": "DeepSeek R1 reasoning model routed via local 9Router gateway",
+      "provider": "9router",
+      "apiFormat": "openai",
+      "apiUrl": "http://127.0.0.1:20128/v1/chat/completions",
+      "externalModelName": "deepseek-reasoner",
+      "enabled": true,
+      "contextWindow": 64000,
+      "maxOutputTokens": 32768,
+      "timeout": 180000,
+      "supportsThinking": true
+    },
+    {
       "name": "models/9router-gemini-flash",
       "displayName": "Gemini 2.5 Flash (via 9Router)",
       "description": "Fast multi-modal Gemini routed via local 9Router gateway",

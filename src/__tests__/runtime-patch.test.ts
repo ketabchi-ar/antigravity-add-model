@@ -186,6 +186,51 @@ describe('vendor runtime adapter', () => {
     expect(args[args.indexOf('--api_server_url') + 1]).toBe('http://localhost:61001');
   });
 
+  it('supports the Antigravity 2.39+ baseLsArgs spread layout in local and WSL modes', async () => {
+    const spreadServer = `
+exports.startLanguageServer = startLanguageServer;
+const lsDefaults_1 = {
+  baseLsArgs: () => [
+    '--standalone',
+    '--api_server_url', 'https://generativelanguage.googleapis.com',
+    '--cloud_code_endpoint', 'https://daily-cloudcode-pa.googleapis.com',
+  ],
+};
+async function startLanguageServer(port, csrf, options = {}) {
+  const { headless, hostBridgeUrl, hostBridgeToken, wsl } = options;
+  return new Promise((resolve) => {
+    record('vendor-start');
+    const args = [
+      ...(0, lsDefaults_1.baseLsArgs)({ ideVersion: '2.39.0', httpsServerPort: port }),
+      '--enable_sidecars',
+    ];
+    if (headless) args.push('--headless');
+    if (wsl) args.push('--wsl-distro=' + wsl.distro, '--exit_on_stdin_close');
+    resolve({ args, wsl });
+  });
+}
+exports.setupLocalCertTrust = () => 'vendor certificate policy';
+`;
+    const localFixture = serverFixture(spreadServer);
+    const local = await localFixture.exports.startLanguageServer(60123, 'csrf');
+    expect(localFixture.startProxy).toHaveBeenCalledOnce();
+    for (const flag of ['--api_server_url', '--cloud_code_endpoint', '--inference_api_server_url']) {
+      expect(local.args[local.args.indexOf(flag) + 1]).toBe('http://localhost:61001');
+    }
+    expect(local.args).toContain('--enable_sidecars');
+
+    const wslFixture = serverFixture(spreadServer);
+    const wslResult = await wslFixture.exports.startLanguageServer(60123, 'csrf', { wsl: { distro: 'Ubuntu' } });
+    expect(wslFixture.startProxy).not.toHaveBeenCalled();
+    expect(wslResult.args[wslResult.args.indexOf('--api_server_url') + 1]).toBe(
+      'https://generativelanguage.googleapis.com',
+    );
+    expect(wslResult.args[wslResult.args.indexOf('--cloud_code_endpoint') + 1]).toBe(
+      'https://daily-cloudcode-pa.googleapis.com',
+    );
+    expect(wslResult.args).not.toContain('--inference_api_server_url');
+  });
+
   it('preserves all vendor bridges and appends an isolated sandbox-compatible preload', () => {
     const source = fixture().plan().get('dist/preload.js')!.toString();
     expect(source.startsWith(vendorPreload)).toBe(true);

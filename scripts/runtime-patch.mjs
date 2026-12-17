@@ -119,6 +119,22 @@ function patchMain(bytes) {
   ]);
 }
 
+function isBaseLsArgsSpread(node) {
+  if (!ts.isSpreadElement(node) || !ts.isCallExpression(node.expression)) return false;
+  let callee = node.expression.expression;
+  if (
+    ts.isParenthesizedExpression(callee) &&
+    ts.isBinaryExpression(callee.expression) &&
+    callee.expression.operatorToken.kind === ts.SyntaxKind.CommaToken
+  ) {
+    callee = callee.expression.right;
+  }
+  return (
+    (ts.isPropertyAccessExpression(callee) && callee.name.text === 'baseLsArgs') ||
+    (ts.isIdentifier(callee) && callee.text === 'baseLsArgs')
+  );
+}
+
 function patchLanguageServer(bytes) {
   const file = 'dist/languageServer.js';
   const { source, tree } = parse(file, bytes);
@@ -179,35 +195,60 @@ function patchLanguageServer(bytes) {
     unsupported(file, 'args must be declared directly in the returned startup Promise');
   }
   const elements = args.initializer.elements;
-  if (elements.some(ts.isSpreadElement)) unsupported(file, 'spread arguments are not a recognized startup layout');
-  const edits = [];
-  for (const flag of ['--api_server_url', '--cloud_code_endpoint']) {
-    const entry = one(
-      file,
-      matching(fn.body, (node) => ts.isStringLiteral(node) && node.text === flag),
-      flag,
-    );
-    if (!elements.includes(entry)) unsupported(file, `${flag} must occur in the startup args array`);
-    const value = elements[elements.indexOf(entry) + 1];
-    if (!value || !ts.isStringLiteral(value) || !value.text.startsWith('https://')) {
-      unsupported(file, `${flag} must have a literal HTTPS vendor endpoint`);
-    }
-    edits.push({ start: value.getStart(tree), end: value.end, text: `(${LOCAL_URL} || ${value.getText(tree)})` });
+  const baseSpreads = elements.filter(isBaseLsArgsSpread);
+  if (elements.some((element) => ts.isSpreadElement(element) && !isBaseLsArgsSpread(element)) || baseSpreads.length > 1) {
+    unsupported(file, 'spread arguments are not a recognized startup layout');
   }
-  const inference = matching(fn.body, (node) => ts.isStringLiteral(node) && node.text === '--inference_api_server_url');
-  if (inference.length) {
-    const entry = one(file, inference, '--inference_api_server_url');
-    if (!elements.includes(entry)) unsupported(file, '--inference_api_server_url must occur in the startup args array');
-    const value = elements[elements.indexOf(entry) + 1];
-    if (!value || !ts.isStringLiteral(value) || !value.text.startsWith('https://')) {
-      unsupported(file, '--inference_api_server_url must have a literal HTTPS vendor endpoint');
+  const edits = [];
+  if (baseSpreads.length === 1) {
+    for (const flag of ['--api_server_url', '--cloud_code_endpoint', '--inference_api_server_url']) {
+      if (matching(fn.body, (node) => ts.isStringLiteral(node) && node.text === flag).length) {
+        unsupported(file, `unexpected ${flag} override alongside baseLsArgs`);
+      }
     }
-    edits.push({ start: value.getStart(tree), end: value.end, text: `(${LOCAL_URL} || ${value.getText(tree)})` });
-  } else {
     edits.push({
       start: args.parent.parent.end,
-      text: `\n        if (${LOCAL_URL}) args.push('--inference_api_server_url', ${LOCAL_URL});`,
+      text:
+        `\n        if (${LOCAL_URL}) {` +
+        `\n            for (const __agyFlag of ['--api_server_url', '--cloud_code_endpoint']) {` +
+        `\n                const __agyIdx = args.indexOf(__agyFlag);` +
+        `\n                if (__agyIdx === -1 || __agyIdx + 1 >= args.length) throw new Error('UNSUPPORTED_RUNTIME: missing ' + __agyFlag + ' in baseLsArgs');` +
+        `\n                args[__agyIdx + 1] = ${LOCAL_URL};` +
+        `\n            }` +
+        `\n            const __agyInfIdx = args.indexOf('--inference_api_server_url');` +
+        `\n            if (__agyInfIdx !== -1 && __agyInfIdx + 1 < args.length) args[__agyInfIdx + 1] = ${LOCAL_URL};` +
+        `\n            else args.push('--inference_api_server_url', ${LOCAL_URL});` +
+        `\n        }`,
     });
+  } else {
+    for (const flag of ['--api_server_url', '--cloud_code_endpoint']) {
+      const entry = one(
+        file,
+        matching(fn.body, (node) => ts.isStringLiteral(node) && node.text === flag),
+        flag,
+      );
+      if (!elements.includes(entry)) unsupported(file, `${flag} must occur in the startup args array`);
+      const value = elements[elements.indexOf(entry) + 1];
+      if (!value || !ts.isStringLiteral(value) || !value.text.startsWith('https://')) {
+        unsupported(file, `${flag} must have a literal HTTPS vendor endpoint`);
+      }
+      edits.push({ start: value.getStart(tree), end: value.end, text: `(${LOCAL_URL} || ${value.getText(tree)})` });
+    }
+    const inference = matching(fn.body, (node) => ts.isStringLiteral(node) && node.text === '--inference_api_server_url');
+    if (inference.length) {
+      const entry = one(file, inference, '--inference_api_server_url');
+      if (!elements.includes(entry)) unsupported(file, '--inference_api_server_url must occur in the startup args array');
+      const value = elements[elements.indexOf(entry) + 1];
+      if (!value || !ts.isStringLiteral(value) || !value.text.startsWith('https://')) {
+        unsupported(file, '--inference_api_server_url must have a literal HTTPS vendor endpoint');
+      }
+      edits.push({ start: value.getStart(tree), end: value.end, text: `(${LOCAL_URL} || ${value.getText(tree)})` });
+    } else {
+      edits.push({
+        start: args.parent.parent.end,
+        text: `\n        if (${LOCAL_URL}) args.push('--inference_api_server_url', ${LOCAL_URL});`,
+      });
+    }
   }
   if (!fn.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
     edits.push({ start: fn.getStart(tree), text: 'async ' });
